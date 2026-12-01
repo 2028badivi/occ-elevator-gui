@@ -2,6 +2,8 @@
 
 This repo includes the code in Python using the GUIzero library to render a Graphical User Interface, GUI, to represent an elevator subsystem in the testbed.
 
+For more information about VCU Open Cyber City, you can visit the following link in your browser: https://www.occtestbed.com/
+
 To render on MacOS:
 
 ```bash
