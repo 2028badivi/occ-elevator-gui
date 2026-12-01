@@ -1,4 +1,4 @@
-Welcome to the Virginia Commonwealth University (VCU) OpenCyberCity (OCC) testbed elevator GUI GitHub repository. 
+# Welcome to the Virginia Commonwealth University (VCU) OpenCyberCity (OCC) testbed elevator GUI GitHub repository
 
 This repo includes the code in Python using the GUIzero library to render a Graphical User Interface, GUI, to represent an elevator subsystem in the testbed.
 
