@@ -1,4 +1,8 @@
-Run:
+Welcome to the Virginia Commonwealth University (VCU) OpenCyberCity (OCC) testbed elevator GUI GitHub repository. 
+
+This repo includes the code in Python using the GUIzero library to render a Graphical User Interface, GUI, to represent an elevator subsystem in the testbed.
+
+To render on MacOS:
 
 ```bash
 
@@ -21,6 +25,8 @@ If you didn't previsouly install GUIzero, then you should do so in order for it 
 ```bash
 sudo apt install guizero
 ```
+
+Guizero might also be pip installable now.
 
 or you can also do:
 
