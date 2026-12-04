@@ -28,7 +28,9 @@ pot_voltage = 0.0
 
 
 # adc wiring and pinout
-# NOTE: need to correct the connection between the pin numbers from GPIO (the guizero library accepts GPIO numbers) to the physical pin numbers (that gpiozero accepts)
+# NOTE: pins are configured with PHYSICAL pin numbers (the numbers printed on the
+# 40 pin header). to_bcm() below translates them to the GPIO/BCM numbers that
+# gpiozero expects, so the config and the library never disagree about wiring.
 
 
 ADC_VREF = 3.3
@@ -43,9 +45,21 @@ PINCHOMETER_THRESHOLDS = [ #also need to calibrate this too
 ]
 
 # the motor driver pins
-MOTOR_DRIVER_IN1 = 17
-MOTOR_DRIVER_IN2 = 18
-FLOOR_LED_PINS = {1: 5, 2: 6, 3: 13, 4: 19}
+MOTOR_DRIVER_IN1 = 11
+MOTOR_DRIVER_IN2 = 12
+FLOOR_LED_PINS = {1: 29, 2: 31, 3: 33, 4: 35}
+
+PHYSICAL_TO_BCM = {11: 17, 12: 18, 29: 5, 31: 6, 33: 13, 35: 19}
+
+
+def to_bcm(physical_pin: int) -> int:
+    """physical header pin -> BCM/GPIO number"""
+    try:
+        return PHYSICAL_TO_BCM[physical_pin]
+    except KeyError:
+        raise ValueError(
+            f"physical pin {physical_pin} is not mapped to a BCM GPIO number"
+        ) from None
 
 
 
@@ -79,11 +93,19 @@ class HardwareController:
             try:
                 factory = PiGPIOFactory()
                 self.pot = MCP3008(channel=MCP3008_POT_CHANNEL, pin_factory=factory)
-                self.motor = Motor(forward=MOTOR_DRIVER_IN1, backward=MOTOR_DRIVER_IN2, pwm=True, pin_factory=factory,)
+                self.motor = Motor(
+                    forward=to_bcm(MOTOR_DRIVER_IN1),
+                    backward=to_bcm(MOTOR_DRIVER_IN2),
+                    pwm=True,
+                    pin_factory=factory,
+                )
 
 
 
-                self.floor_leds = {floor: LED(pin, pin_factory=factory) for floor, pin in FLOOR_LED_PINS.items()}
+                self.floor_leds = {
+                    floor: LED(to_bcm(pin), pin_factory=factory)
+                    for floor, pin in FLOOR_LED_PINS.items()
+                }
 
 
 
@@ -165,7 +187,7 @@ class HardwareController:
         if not self.is_gpio or self.motor is None:
             return
         
-        #correct below code to a parabola style speed instead of being constant change
+        # the speed handed in here is one step of the parabolic profile
 
                     
 
@@ -187,81 +209,63 @@ class HardwareController:
         self.last_target = None
 
 
+SPEED_UPDATES_PER_FLOOR = 10
+SPEED_UPDATE_DELAY = 0.5
+PROFILE_PARABOLIC_SHARE = 0.80
+PROFILE_CURVE_WIDTH = 9.25
+
+APPROACH_TIME = 0.35
+APPROACH_SPEED = 25
+SIM_FPS = 60
+MAX_STEP_PX = 6.0
 
 
-    #random seed set to standard 42 for the parabolic acceleration between start and destination (would be interrupted when there is an emergency stop)
-    import random
-    random.seed(42)
+def calculate_parabolic_speed(start_floor: int, end_floor: int) -> tuple[list[float], float]:
+  
+    speeds_normalized = []
 
+    delays_between_each_speed = SPEED_UPDATE_DELAY
 
-    def calculate_parabolic_speed(start_floor: int, end_floor: int) -> tuple[list[float], float]:
-        """function not integrated yet into full gui logic"""
-        speeds_normalized = []
-
-        delays_between_each_speed = 0.5 
-
-        floors_to_travel = abs(end_floor - start_floor)
-        
-        num_of_speed_changes = 10 * floors_to_travel
-
-
-
-
-
-        parabolic_portion = int(num_of_speed_changes * 0.80)
-        
-        for i in range(parabolic_portion):
-            
-
-            x = (i / (parabolic_portion - 1)) * 9.25 if parabolic_portion > 1 else 5
-
-            raw_speed = (-1 * ((x - 5) ** 2) + 25) * 4 
-
-
-
-
-
-            current_speed = max(0.0, min(100, raw_speed))
-
-            speeds_normalized.append(round(current_speed, 2))
-
-
-
-
-        starting_buffer_speed = speeds_normalized[-1]
-
-
-
-
-        constant_portion = num_of_speed_changes - parabolic_portion
-        
-        for i in range(constant_portion):
-            
-
-
-            linear_speed = starting_buffer_speed * (1 - ((i + 1) / constant_portion))
-
-
-
-
-            speeds_normalized.append(round(linear_speed, 2))
-
-
-
-
+    floors_to_travel = abs(end_floor - start_floor)
+    if floors_to_travel == 0:
         return speeds_normalized, delays_between_each_speed
 
+    num_of_speed_changes = SPEED_UPDATES_PER_FLOOR * floors_to_travel
+
+    parabolic_portion = int(num_of_speed_changes * PROFILE_PARABOLIC_SHARE)
+
+    for i in range(parabolic_portion):
+
+        x = (i / (parabolic_portion - 1)) * PROFILE_CURVE_WIDTH if parabolic_portion > 1 else 5
+
+        raw_speed = (-1 * ((x - 5) ** 2) + 25) * 4
+
+        current_speed = max(0.0, min(100, raw_speed))
+
+        speeds_normalized.append(round(current_speed, 2))
+
+    starting_buffer_speed = speeds_normalized[-1]
+
+    constant_portion = num_of_speed_changes - parabolic_portion
+
+    for i in range(constant_portion):
+
+        linear_speed = starting_buffer_speed * (1 - ((i + 1) / constant_portion))
+
+        speeds_normalized.append(round(linear_speed, 2))
+
+    return speeds_normalized, delays_between_each_speed
 
 
+def profile_speed_at(progress: float, profile: list, cruise_speed: int) -> float:
+    if not profile:
+        return cruise_speed
+    index = int(max(0.0, min(1.0, progress)) * (len(profile) - 1))
+    return profile[index] * cruise_speed / 100.0
 
 
-
-
-
-
-            
-
-            
+def approach_distance_px() -> float:
+    return APPROACH_TIME * SIM_FPS * (APPROACH_SPEED / 100.0) * MAX_STEP_PX
 
 
 #to init
@@ -275,7 +279,11 @@ hardware = HardwareController()
 
 # here are the vars for the visual simuilation to   track the gliding and sensor state
 floor_coords={1: 320, 2: 240, 3: 160, 4: 80}    
-car_y = floor_coords[start_floor]    
+car_y = floor_coords[start_floor]
+
+trip_profile = []
+trip_target = None
+trip_start_y = car_y
 
 
 
@@ -555,6 +563,7 @@ def glide_step() -> None:
 
 
     global car_y, current_floor, target_floor, sequence_mode, sequence_queue, pause_timer, pot_voltage
+    global trip_profile, trip_target, trip_start_y
     
     # read sensor values from hardware
     pot_voltage = hardware.read_pinchometer_voltage()
@@ -581,11 +590,27 @@ def glide_step() -> None:
 
         if motor_speed > 0:
 
+            if trip_target != target_floor:
+                trip_target = target_floor
+                trip_start_y = car_y
+                trip_profile, _delay = calculate_parabolic_speed(current_floor, target_floor)
+
+            remaining = abs(car_y - target_y)
+            travelled = abs(car_y - trip_start_y)
+            total = remaining + travelled
+            progress = 0.0 if total <= 0 else travelled / total
+
+            if remaining <= max(1.0, approach_distance_px()):
+                speed = min(APPROACH_SPEED, motor_speed)
+            else:
+                speed = profile_speed_at(progress, trip_profile, motor_speed)
+            speed = max(0.0, min(100.0, speed))
+
             #just to make sure that it is avialable
             if GPIO_AVAILABLE:
-                hardware.move_toward(target_floor, motor_speed)
+                hardware.move_toward(target_floor, int(round(speed)))
 
-            step = max(0.5, (motor_speed / 100.0) * 6.0)
+            step = max(0.5, (speed / 100.0) * MAX_STEP_PX)
 
             if car_y < target_y:
                 car_y += min(step, target_y - car_y)
@@ -594,6 +619,7 @@ def glide_step() -> None:
 
     else:
         hardware.stop()
+        trip_target = None
         if current_floor != target_floor:
 
             current_floor = target_floor
