@@ -6,6 +6,8 @@ import time
 
 from guizero import App, Box, Text, PushButton, CheckBox, Slider, Drawing
 
+from motion_profile import APPROACH_SPEED, APPROACH_TIME, calculate_parabolic_speed
+
 try:
     from gpiozero import LED, MCP3008, Motor
     from gpiozero.pins.pigpio import PiGPIOFactory
@@ -209,63 +211,6 @@ class HardwareController:
         self.last_target = None
 
 
-SPEED_UPDATES_PER_FLOOR = 10
-SPEED_UPDATE_DELAY = 0.5
-PROFILE_PARABOLIC_SHARE = 0.80
-PROFILE_CURVE_WIDTH = 9.25
-
-APPROACH_TIME = 0.35
-APPROACH_SPEED = 25
-SIM_FPS = 60
-MAX_STEP_PX = 6.0
-
-
-def calculate_parabolic_speed(start_floor: int, end_floor: int) -> tuple[list[float], float]:
-  
-    speeds_normalized = []
-
-    delays_between_each_speed = SPEED_UPDATE_DELAY
-
-    floors_to_travel = abs(end_floor - start_floor)
-    if floors_to_travel == 0:
-        return speeds_normalized, delays_between_each_speed
-
-    num_of_speed_changes = SPEED_UPDATES_PER_FLOOR * floors_to_travel
-
-    parabolic_portion = int(num_of_speed_changes * PROFILE_PARABOLIC_SHARE)
-
-    for i in range(parabolic_portion):
-
-        x = (i / (parabolic_portion - 1)) * PROFILE_CURVE_WIDTH if parabolic_portion > 1 else 5
-
-        raw_speed = (-1 * ((x - 5) ** 2) + 25) * 4
-
-        current_speed = max(0.0, min(100, raw_speed))
-
-        speeds_normalized.append(round(current_speed, 2))
-
-    starting_buffer_speed = speeds_normalized[-1]
-
-    constant_portion = num_of_speed_changes - parabolic_portion
-
-    for i in range(constant_portion):
-
-        linear_speed = starting_buffer_speed * (1 - ((i + 1) / constant_portion))
-
-        speeds_normalized.append(round(linear_speed, 2))
-
-    return speeds_normalized, delays_between_each_speed
-
-
-def profile_speed_at(progress: float, profile: list, cruise_speed: int) -> float:
-    if not profile:
-        return cruise_speed
-    index = int(max(0.0, min(1.0, progress)) * (len(profile) - 1))
-    return profile[index] * cruise_speed / 100.0
-
-
-def approach_distance_px() -> float:
-    return APPROACH_TIME * SIM_FPS * (APPROACH_SPEED / 100.0) * MAX_STEP_PX
 
 
 #to init
@@ -281,9 +226,11 @@ hardware = HardwareController()
 floor_coords={1: 320, 2: 240, 3: 160, 4: 80}    
 car_y = floor_coords[start_floor]
 
-trip_profile = []
 trip_target = None
 trip_start_y = car_y
+trip_started_at = 0.0
+trip_segments = []
+trip_total = 1.0
 
 
 
@@ -563,7 +510,8 @@ def glide_step() -> None:
 
 
     global car_y, current_floor, target_floor, sequence_mode, sequence_queue, pause_timer, pot_voltage
-    global trip_profile, trip_target, trip_start_y
+    global trip_target, trip_start_y
+    global trip_started_at, trip_segments, trip_total
     
     # read sensor values from hardware
     pot_voltage = hardware.read_pinchometer_voltage()
@@ -593,29 +541,38 @@ def glide_step() -> None:
             if trip_target != target_floor:
                 trip_target = target_floor
                 trip_start_y = car_y
-                trip_profile, _delay = calculate_parabolic_speed(current_floor, target_floor)
+                trip_profile, trip_delay = calculate_parabolic_speed(current_floor, target_floor)
+                trip_started_at = time.monotonic()
+                step_duration = trip_delay * 100.0 / max(motor_speed, 1)
+                trip_segments = [
+                    (profile_speed * motor_speed / 100.0, step_duration)
+                    for profile_speed in trip_profile
+                ]
+                trip_segments.append((min(APPROACH_SPEED, motor_speed), APPROACH_TIME))
+                trip_total = sum(duty * duration for duty, duration in trip_segments) or 1.0
 
-            remaining = abs(car_y - target_y)
-            travelled = abs(car_y - trip_start_y)
-            total = remaining + travelled
-            progress = 0.0 if total <= 0 else travelled / total
+            elapsed = time.monotonic() - trip_started_at
 
-            if remaining <= max(1.0, approach_distance_px()):
-                speed = min(APPROACH_SPEED, motor_speed)
-            else:
-                speed = profile_speed_at(progress, trip_profile, motor_speed)
+            speed = 0.0
+            covered = 1.0
+            position = 0.0
+            accumulated = 0.0
+            for duty, duration in trip_segments:
+                if elapsed <= position + duration:
+                    speed = duty
+                    covered = (accumulated + duty * (elapsed - position)) / trip_total
+                    break
+                position += duration
+                accumulated += duty * duration
+
             speed = max(0.0, min(100.0, speed))
+            covered = max(0.0, min(1.0, covered))
 
             #just to make sure that it is avialable
             if GPIO_AVAILABLE:
                 hardware.move_toward(target_floor, int(round(speed)))
 
-            step = max(0.5, (speed / 100.0) * MAX_STEP_PX)
-
-            if car_y < target_y:
-                car_y += min(step, target_y - car_y)
-            else:
-                car_y -= min(step, car_y - target_y)
+            car_y = trip_start_y + (target_y - trip_start_y) * covered
 
     else:
         hardware.stop()
