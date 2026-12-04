@@ -2,9 +2,10 @@
 
 
 # imports from guizero
+import os
 import time
 
-from guizero import App, Box, Text, PushButton, CheckBox, Slider, Drawing
+from guizero import App, Box, Text, PushButton, Slider, Drawing, Picture
 
 from motion_profile import APPROACH_SPEED, APPROACH_TIME, calculate_parabolic_speed
 
@@ -242,6 +243,12 @@ sequence_queue = []
 sequence_mode = False
 pause_timer = 0
 
+sequence_order = [floor for floor in range(1, floor_count + 1)]
+sequence_selected = {floor: True for floor in range(1, floor_count + 1)}
+sequence_tiles = {}
+sequence_slots = {}
+drag_state = {"floor": None, "x": 0, "y": 0, "moved": False}
+
 
 
 
@@ -379,16 +386,10 @@ def run_sequence() -> None:
     
     """I made this so that it would be called to read checked floors from the Programming Panel and run the sequence."""
     global sequence_queue, sequence_mode, target_floor
-    selected=[]
-    for floor_num,cb in floor_checkboxes.items(): 
-        if cb.value==1: 
-            selected.append(floor_num)
-    if not selected: # if there isnt anything that is selected, then it can just return and not do anything, and also update the status text to indicate that no floors were selected in the calll to the function
+    selected = [floor_num for floor_num in sequence_order if sequence_selected[floor_num]]
+    if not selected:
         prog_status.value="No floors selected."
         return
-    # This will sort ascending so the elevator visits floors iin logical order
-    # Then its neccesary to sort the order to maintain efficiency
-    selected.sort()
     prog_status.value=f"currently running: {selected}"
     stub_run_sequence(selected)
 
@@ -409,6 +410,87 @@ def on_speed_change(value)->None:
     motor_speed=int(value) # the slider value is passed as a string, so I just converted it to an int for the motor speed state
     speed_label.value=f"speed: {motor_speed}%"
     stub_set_speed(motor_speed)
+def reorder_sequence(order: list, floor_num: int, position: int) -> list:
+    remaining = [floor for floor in order if floor != floor_num]
+    position = max(0, min(position, len(remaining)))
+    remaining.insert(position, floor_num)
+    return remaining
+
+
+def paint_sequence_tiles(hovered=None, lifted=None) -> None:
+    for floor_num in sequence_order:
+        slot = sequence_slots[floor_num]
+        cell = sequence_tiles[floor_num]
+        slot.bg = "#00bcd4" if floor_num == hovered else "#0d0d0d"
+        if floor_num == lifted:
+            cell.bg = "#1f4a3d"
+            cell.text_color = "#4c9f76"
+        elif sequence_selected[floor_num]:
+            cell.bg = "#2d6a4f"
+            cell.text_color = "white"
+        else:
+            cell.bg = "#262626"
+            cell.text_color = "#777777"
+
+
+def refresh_sequence_tiles() -> None:
+    for position, floor_num in enumerate(sequence_order):
+        sequence_slots[floor_num].grid = [position, 0]
+    paint_sequence_tiles(lifted=drag_state["floor"])
+    order_status.value = "order: " + "  ->  ".join(
+        f"F{floor_num}" if sequence_selected[floor_num] else f"(F{floor_num})"
+        for floor_num in sequence_order
+    )
+
+
+def floor_under_pointer(x_root: int) -> int | None:
+    for floor_num in sequence_order:
+        slot = sequence_slots[floor_num]
+        left = slot.tk.winfo_rootx()
+        if left <= x_root <= left + slot.tk.winfo_width():
+            return floor_num
+    return None
+
+
+def begin_drag(event, floor_num: int) -> None:
+    drag_state["floor"] = floor_num
+    drag_state["x"] = event.x_root
+    drag_state["y"] = event.y_root
+    drag_state["moved"] = False
+    paint_sequence_tiles(lifted=floor_num)
+
+
+def drag_over(event, floor_num: int) -> None:
+    if drag_state["floor"] is None:
+        return
+    if abs(event.x_root - drag_state["x"]) > 5 or abs(event.y_root - drag_state["y"]) > 5:
+        drag_state["moved"] = True
+    if not drag_state["moved"]:
+        return
+    paint_sequence_tiles(floor_under_pointer(event.x_root), drag_state["floor"])
+
+
+def end_drag(event, floor_num: int) -> None:
+    dragged = drag_state["floor"]
+    drag_state["floor"] = None
+    if dragged is None:
+        return
+    if not drag_state["moved"]:
+        sequence_selected[dragged] = not sequence_selected[dragged]
+        refresh_sequence_tiles()
+        return
+    target = floor_under_pointer(event.x_root)
+    if target is not None and target != dragged:
+        sequence_order[:] = reorder_sequence(sequence_order, dragged, sequence_order.index(target))
+    refresh_sequence_tiles()
+
+
+def bind_tile_events(widget, floor_num: int) -> None:
+    widget.tk.bind("<Button-1>", lambda event: begin_drag(event, floor_num))
+    widget.tk.bind("<B1-Motion>", lambda event: drag_over(event, floor_num))
+    widget.tk.bind("<ButtonRelease-1>", lambda event: end_drag(event, floor_num))
+
+
 def _refresh_indicator() -> None:
     # apprently if i set the color normally then it will block the event loop so i put it in a async function
     for floor_num, box in indicator_boxes.items(): 
@@ -541,7 +623,8 @@ def glide_step() -> None:
             if trip_target != target_floor:
                 trip_target = target_floor
                 trip_start_y = car_y
-                trip_profile, trip_delay = calculate_parabolic_speed(current_floor, target_floor)
+                trip_start_floor = min(floor_coords, key=lambda floor: abs(floor_coords[floor] - car_y))
+                trip_profile, trip_delay = calculate_parabolic_speed(trip_start_floor, target_floor)
                 trip_started_at = time.monotonic()
                 step_duration = trip_delay * 100.0 / max(motor_speed, 1)
                 trip_segments = [
@@ -585,8 +668,9 @@ def glide_step() -> None:
             _refresh_indicator()
             
             if sequence_mode:
-                if current_floor in floor_checkboxes:
-                    floor_checkboxes[current_floor].value = 0
+                if sequence_selected.get(current_floor):
+                    sequence_selected[current_floor] = False
+                    refresh_sequence_tiles()
                 
 
                 if sequence_queue:
@@ -633,6 +717,12 @@ app=App(title="OCC Testbed Final Version GUI", width=640, height=480, bg="#1e1e1
 
 #the containers side by side so that the controls are on the left and the visualizer is on the right
 controls_box = Box(app, align="left", width=420, height="fill")
+logo_box = Box(controls_box, width="fill", height=42, layout="grid")
+logo_box.bg = "#ffffff"
+Picture(logo_box, image=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "vcu-engineering.png"), grid=[1, 0], width=116, height=32)
+Picture(logo_box, image=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "cci-central-hort.png"), grid=[2, 0], width=96, height=32)
+logo_box.tk.grid_columnconfigure(0, weight=1)
+logo_box.tk.grid_columnconfigure(3, weight=1)
 visual_box = Box(app, align="right", width=220, height="fill")
 visual_box.bg = "#121212"
 
@@ -702,13 +792,23 @@ PushButton(main_panel,text="Emergency Stop", width=20,command=emergency_stop
 prog_panel=Box(controls_box,width="fill",height="fill",layout="auto")
 Text(prog_panel,text="Please pick the order for the stop sequence:",color="white",size=11)
 Text(prog_panel,text="") # for the spacer
-floor_checkboxes = {} #this one would just store the order of the checkboxes and the info from it
+sequence_strip = Box(prog_panel, width="fill", height=64, layout="grid")
+sequence_hint = Text(prog_panel, text="drag a block to set the order, tap one to skip or include that floor", color="#888888", size=9)
 
+for floor_num in range(1, floor_count + 1):
+    slot = Box(sequence_strip, grid=[floor_num - 1, 0], width=88, height=58)
+    slot.bg = "#0d0d0d"
+    cell = Box(slot, width=76, height=46)
+    Text(cell, text="", size=4)
+    cell_label = Text(cell, text=f"F{floor_num}", color="white", size=13)
+    sequence_tiles[floor_num] = cell
+    sequence_slots[floor_num] = slot
+    for widget in (slot, cell, cell_label):
+        bind_tile_events(widget, floor_num)
+        widget.tk.configure(cursor="hand2")
 
-for i in range(1,floor_count+1): #for the entire floor_count
-    cb=CheckBox(prog_panel,text=f"Floor {i}",command=None) #no command because its just to select
-    cb.text_color="white"
-    floor_checkboxes[i]=cb #send to the dictionary to track the checkboxes and their corrresponding states
+order_status = Text(prog_panel, text="", color="#00bcd4", size=10)
+refresh_sequence_tiles()
 
 
 Text(prog_panel,text="") # another spacer to seperate the checkboxes from the run sequence button and the status text below
