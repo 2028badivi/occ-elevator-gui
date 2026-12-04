@@ -4,6 +4,8 @@ This repo includes the code in Python using the GUIzero library to render a Grap
 
 For more information about VCU Open Cyber City, you can visit the following link in your browser: https://www.occtestbed.com/
 
+<img width="812" height="651" alt="image" src="https://github.com/user-attachments/assets/d8ae3322-c23c-414e-809f-e88b9ca9aed3" />
+
 To render on MacOS:
 
 ```bash
